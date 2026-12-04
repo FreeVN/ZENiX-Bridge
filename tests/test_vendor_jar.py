@@ -98,11 +98,11 @@ def test_cli_selftest_zonder_vendor_jar_faalt(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(core, "_module_dirs", lambda: [])
     monkeypatch.setattr(core, "APP_LIB", str(tmp_path / "leeg"))
 
-    assert zenix_cli.main(["selftest"]) == 1
+    assert zenix_cli.main(["selftest"]) == 2
 
     out = capsys.readouterr().out
     assert "RingBus Tool" in out
-    assert "RINGBUSTOOL_HOME" in out
+    assert "VENDOR_JAR_MISSING" in out
 
 
 # ---------------- nieuwe layouts (RingBus Tool 1.4.x en nieuwer) ----------------

@@ -204,6 +204,20 @@ def _candidates_in_modules(modules):
     return out
 
 
+def candidates_in_tree(root):
+    """Kandidaten onder een door de gebruiker aangewezen map (max één niveau diep)."""
+    roots = [root,
+             os.path.join(root, "ringbustool", "modules"),
+             os.path.join(root, "modules")]
+    out = []
+    for mod in roots:
+        if os.path.isdir(mod):
+            for path in _candidates_in_modules(mod):
+                if path not in out:
+                    out.append(path)
+    return out
+
+
 def _candidate_record(path, source):
     valid, reason = validate_vendor_jar(path)
     try:
@@ -212,6 +226,10 @@ def _candidate_record(path, source):
         mtime = None
     return {"path": path, "source": source, "valid": valid, "reason": reason,
             "mtime": mtime, "sha256": _jar_sha256(path) if valid else None}
+
+
+class VendorJarError(RuntimeError):
+    """De vendor-jar ontbreekt of is ongeldig; de GUI toont hiervoor de banner."""
 
 
 class VendorJarResolution:
@@ -312,20 +330,216 @@ def resolve_vendor_jar(config=None, env=None, module_probes=None):
 
 def vendor_jar():
     """Pad naar de geldige vendor-jar, of RuntimeError met de reden."""
-    resolution = resolve_vendor_jar()
+    resolution = resolve_vendor_jar(config=load_config())
     if resolution.valid:
         return resolution.path
     if resolution.reason == JAR_INVALID:
-        raise RuntimeError(
+        raise VendorJarError(
             "Het gevonden bestand is geen RingBus Tool-bibliotheek "
             f"({resolution.path}). Kies configuration.jar uit de RingBus Tool-installatie.")
     if resolution.reason == JAR_UNREADABLE:
-        raise RuntimeError(
+        raise VendorJarError(
             f"De RingBus Tool-bibliotheek kan niet gelezen worden ({resolution.path}).")
-    raise RuntimeError(
+    raise VendorJarError(
         "RingBus Tool vendor-bibliotheek (configuration-*.jar) niet gevonden. "
         "Installeer de RingBus Tool, zet RINGBUSTOOL_HOME naar de installatiemap "
         "of wijs de vendor-jar aan.")
+
+
+# ------------------------------------------------------------ configuratie --
+
+CONFIG_FILENAME = "config.json"
+
+
+def config_dir():
+    """Per-gebruiker configuratiemap (ADR 0001)."""
+    if os.name == "nt":
+        base = os.environ.get("APPDATA") or os.path.expanduser(r"~\AppData\Roaming")
+        return os.path.join(base, "ZENiX Bridge")
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, "zenix-bridge")
+
+
+def config_path():
+    return os.path.join(config_dir(), CONFIG_FILENAME)
+
+
+def load_config(path=None):
+    """Lees de configuratie; een ontbrekend of corrupt bestand is een lege dict."""
+    target = path or config_path()
+    try:
+        with open(target, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_config(config, path=None):
+    """Schrijf de configuratie atomair, zodat een crash geen half bestand achterlaat."""
+    target = path or config_path()
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    tmp = target + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.replace(tmp, target)
+    return target
+
+
+def set_vendor_jar(jar_path, path=None):
+    """Bewaar de aangewezen vendor-jar (absoluut pad)."""
+    config = load_config(path)
+    config["vendor_jar"] = os.path.abspath(jar_path)
+    save_config(config, path)
+    return config["vendor_jar"]
+
+
+def forget_vendor_jar(path=None):
+    """Vergeet enkel de vendor-jar-keuze; de rest van de configuratie blijft."""
+    config = load_config(path)
+    had = config.pop("vendor_jar", None) is not None
+    save_config(config, path)
+    return had
+
+
+# ------------------------------------------------------------- foutmodel ----
+
+VENDOR_JAR_MESSAGES = {
+    "missing": "De RingBus Tool-bibliotheek is niet gevonden. Wijs ze aan of "
+               "installeer de RingBus Tool.",
+    "invalid": "Dit bestand is geen RingBus Tool-bibliotheek. Kies configuration.jar "
+               "uit de RingBus Tool-installatie.",
+    "unreadable": "De gekozen bibliotheek kan niet gelezen worden. Controleer of ze "
+                  "niet vergrendeld is en of je rechten hebt.",
+}
+
+
+def message_for(reason):
+    return VENDOR_JAR_MESSAGES.get(reason, VENDOR_JAR_MESSAGES["missing"])
+
+
+ERROR_CODES = {
+    "missing": "VENDOR_JAR_MISSING",
+    "invalid": "VENDOR_JAR_INVALID",
+    "unreadable": "VENDOR_JAR_UNREADABLE",
+}
+
+
+def error_code(reason):
+    return ERROR_CODES.get(reason, "VENDOR_JAR_MISSING")
+
+
+# ------------------------------------------------------ sessie (cache) ------
+
+class VendorJarSession:
+    """Houdt de detectie bij voor één app-sessie.
+
+    De jar wordt bij het opstarten gevalideerd (één keer); `ensure()` geeft het
+    gecachte antwoord terug zodat een conversie de zip niet opnieuw opent.
+    `refresh()` is de enige weg naar een nieuwe meting ("Opnieuw zoeken", of na
+    een fout tijdens de conversie).
+    """
+
+    def __init__(self, config=None, env=None):
+        self._config = load_config() if config is None else config
+        self._env = env
+        self._resolution = resolve_vendor_jar(self._config, self._env)
+
+    @property
+    def resolution(self):
+        return self._resolution
+
+    def ensure(self):
+        return self._resolution.valid
+
+    def refresh(self, ignore_config=False):
+        config = {} if ignore_config else self._config
+        self._resolution = resolve_vendor_jar(config, self._env)
+        return self._resolution
+
+    def choose(self, jar_path):
+        set_vendor_jar(jar_path)
+        self._config = load_config()
+        return self.refresh()
+
+    def forget(self):
+        forget_vendor_jar()
+        self._config = load_config()
+        return self.refresh()
+
+
+# ------------------------------------------------------------ diepe scan ----
+
+class ScanResult:
+    def __init__(self, found=None, scanned=0, timed_out=False, cancelled=False):
+        self.found = found or []
+        self.scanned = scanned
+        self.timed_out = timed_out
+        self.cancelled = cancelled
+
+    def as_dict(self):
+        return {"found": self.found, "scanned": self.scanned,
+                "timed_out": self.timed_out, "cancelled": self.cancelled}
+
+
+SKIP_DIRS = {"windows", "$recycle.bin", "system volume information", "node_modules",
+             ".git", "__pycache__", "appdata", "dist", "build"}
+
+
+def local_fixed_drives():
+    """Lokale vaste schijven; netwerkshares en USB doen niet mee (pas op vraag)."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            mask = kernel32.GetLogicalDrives()
+            drives = []
+            for i in range(26):
+                if mask & (1 << i):
+                    root = f"{chr(65 + i)}:\\"
+                    if kernel32.GetDriveTypeW(ctypes.c_wchar_p(root)) == 3:  # DRIVE_FIXED
+                        drives.append(root)
+            return drives
+        except Exception:
+            return []
+    return ["/"]
+
+
+def scan_for_vendor_jars(roots=None, max_depth=5, timeout=90, cancel=None,
+                         progress=None, clock=None):
+    """Zoek vendor-jars onder de lokale schijven, begrensd en annuleerbaar.
+
+    `cancel` is een threading.Event; `clock` is injecteerbaar voor tests.
+    """
+    import time
+    tick = clock or time.monotonic
+    deadline = tick() + timeout
+    result = ScanResult()
+    for root in (roots if roots is not None else local_fixed_drives()):
+        root = os.path.abspath(root)
+        for dirpath, dirnames, _files in os.walk(root):
+            rel = os.path.relpath(dirpath, root)
+            depth = 0 if rel == "." else rel.count(os.sep) + 1
+            dirnames[:] = [d for d in dirnames if d.lower() not in SKIP_DIRS]
+            if depth >= max_depth:
+                dirnames[:] = []
+            result.scanned += 1
+            if cancel is not None and cancel.is_set():
+                result.cancelled = True
+                return result
+            if tick() > deadline:
+                result.timed_out = True
+                return result
+            modules = os.path.join(dirpath, "ringbustool", "modules")
+            if os.path.isdir(modules):
+                for path in _candidates_in_modules(modules):
+                    if validate_vendor_jar(path)[0] and path not in result.found:
+                        result.found.append(path)
+                dirnames[:] = []
+            if progress is not None:
+                progress(result.scanned, dirpath)
+    return result
 
 
 def jaxb_jar():
