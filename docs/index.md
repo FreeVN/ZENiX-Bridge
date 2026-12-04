@@ -1,7 +1,7 @@
 # ZENiX Bridge — handleiding
 
 !!! info "Versie"
-    Deze handleiding hoort bij **ZENiX Bridge 2.3.1**. De exe staat op de
+    Deze handleiding hoort bij **ZENiX Bridge 2.5.0**. De exe staat op de
     [releases-pagina](https://github.com/FreeVN/ZENiX-Bridge/releases).
 
 !!! note "Los van de Ringbus Editor"
