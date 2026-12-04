@@ -20,6 +20,12 @@ wijzigen.
 De vendor-jar die de gebruiker in de Bridge zelf heeft aangeduid. Die keuze hoort bij
 die gebruiker en gaat vóór elke automatische detectie.
 
+## Detectiebron
+De plek waar de Bridge een vendor-jar vond of hoopt te vinden: de env-var, de bewaarde
+keuze, de registry, een vast installatiepad, `PATH` of het pad van een lopend
+`RingBusTool.exe`. Bij een fout toont de Bridge de geprobeerde bronnen, zodat duidelijk
+is waarom de detectie faalde.
+
 ## Projectbestand (`.rbtproject`)
 De versleutelde container met het project: de geserialiseerde Configuration,
 `project.properties` en de `fb/`-map.
