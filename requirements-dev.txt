@@ -1,0 +1,2 @@
+# Test- en ontwikkeltools (niet nodig om de app te draaien).
+pytest>=8

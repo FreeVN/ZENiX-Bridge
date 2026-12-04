@@ -75,32 +75,257 @@ def _module_dirs():
     return out
 
 
-def vendor_jar():
-    """Pad naar configuration*.jar uit de RingBus Tool-installatie (of app/lib).
+JAR_OK = "ok"
+JAR_MISSING = "missing"
+JAR_INVALID = "invalid"
+JAR_UNREADABLE = "unreadable"
 
-    Per modules-map in vaste volgorde: lib/configuration-*.jar (gesorteerd),
-    lib/configuration.jar, ext/configuration-*.jar, ext/configuration.jar,
-    daarna de modules-root. APP_LIB is de ontwikkel-fallback.
+VENDOR_JAR_CLASS = "com/euroicc/ringbus/config/Configuration.class"
+
+
+def validate_vendor_jar(path):
+    """Is dit een vendor-jar? Herken aan de klassen, niet aan de naam.
+
+    Retourneert (geldig, reden) met reden in {ok, missing, invalid, unreadable}.
+    Een niet-zip-bestand is ongeldig; een bestand dat niet gelezen kan worden
+    (map, rechten, I/O-fout) is onleesbaar. Die twee vragen een andere actie
+    van de gebruiker.
     """
-    for modules in _module_dirs():
-        for folder in (os.path.join(modules, "lib"),
-                       os.path.join(modules, "ext"),
-                       modules):
-            hits = sorted(glob.glob(os.path.join(folder, "configuration-*.jar")))
-            if hits:
-                return hits[0]
-            plain = os.path.join(folder, "configuration.jar")
-            if os.path.exists(plain):
-                return plain
-    hits = sorted(glob.glob(os.path.join(APP_LIB, "configuration-*.jar")))
-    if hits:
-        return hits[0]
-    plain = os.path.join(APP_LIB, "configuration.jar")
-    if os.path.exists(plain):
-        return plain
+    if not path or not os.path.exists(path):
+        return False, JAR_MISSING
+    if os.path.isdir(path):
+        return False, JAR_UNREADABLE
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+    except zipfile.BadZipFile:
+        return False, JAR_INVALID
+    except OSError:
+        return False, JAR_UNREADABLE
+    return (True, JAR_OK) if VENDOR_JAR_CLASS in names else (False, JAR_INVALID)
+
+
+def _jar_sha256(path):
+    try:
+        import hashlib
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def _modules_from_root(root):
+    """Geef de modules-map onder een installatiemap, of None."""
+    for rel in (("ringbustool", "modules"), ("modules",)):
+        cand = os.path.join(root, *rel)
+        if os.path.isdir(cand):
+            return cand
+    return None
+
+
+def _fixed_install_roots():
+    """Modules-mappen op vaste installatielocaties (geen registry: zie ADR 0005)."""
+    roots = []
+    if os.name == "nt":
+        for base in (os.environ.get("ProgramFiles", r"C:\Program Files"),
+                     os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")):
+            roots += glob.glob(os.path.join(base, "EuroICC", "RingBusTool*"))
+    else:
+        roots += glob.glob(os.path.join(BASE, "vendor", "RingBusTool*", "*"))
+        roots += glob.glob("/opt/RingBusTool*")
+        roots += glob.glob("/opt/euroicc*")
+    out = []
+    for root in sorted(roots):
+        modules = _modules_from_root(root)
+        if modules:
+            out.append(modules)
+    return out
+
+
+def _running_tool_modules():
+    """Modules-map van een lopende RingBusTool.exe (Windows)."""
+    if os.name != "nt":
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        psapi = ctypes.WinDLL("psapi")
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        arr = (wintypes.DWORD * 4096)()
+        needed = wintypes.DWORD()
+        if not psapi.EnumProcesses(ctypes.byref(arr), ctypes.sizeof(arr),
+                                   ctypes.byref(needed)):
+            return []
+        count = needed.value // ctypes.sizeof(wintypes.DWORD)
+        out = []
+        for pid in arr[:count]:
+            handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+            if not handle:
+                continue
+            try:
+                buf = ctypes.create_unicode_buffer(32768)
+                size = wintypes.DWORD(len(buf))
+                if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                    exe = buf.value
+                    if os.path.basename(exe).lower() == "ringbustool.exe":
+                        modules = _modules_from_root(os.path.dirname(exe))
+                        if modules:
+                            out.append(modules)
+            finally:
+                kernel32.CloseHandle(handle)
+        return out
+    except Exception:
+        return []
+
+
+def _path_modules():
+    """Modules-map wanneer RingBusTool.exe via PATH bereikbaar is."""
+    exe = shutil.which("RingBusTool.exe") or shutil.which("RingBusTool")
+    if not exe:
+        return []
+    modules = _modules_from_root(os.path.dirname(os.path.abspath(exe)))
+    return [modules] if modules else []
+
+
+def _candidates_in_modules(modules):
+    """Kandidaten in vaste orde: ext vóór lib, plain vóór versioned."""
+    out = []
+    for folder in (os.path.join(modules, "ext"),
+                   os.path.join(modules, "lib"),
+                   modules):
+        plain = os.path.join(folder, "configuration.jar")
+        if os.path.exists(plain):
+            out.append(plain)
+        out += sorted(glob.glob(os.path.join(folder, "configuration-*.jar")))
+    return out
+
+
+def _candidate_record(path, source):
+    valid, reason = validate_vendor_jar(path)
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        mtime = None
+    return {"path": path, "source": source, "valid": valid, "reason": reason,
+            "mtime": mtime, "sha256": _jar_sha256(path) if valid else None}
+
+
+class VendorJarResolution:
+    """Resultaat van de detectie: één seam voor GUI, CLI en zelftest."""
+
+    def __init__(self, path=None, source="none", valid=False, reason=JAR_MISSING,
+                 candidates=None):
+        self.path = path
+        self.source = source
+        self.valid = valid
+        self.reason = reason
+        self.candidates = candidates or []
+
+    def as_dict(self):
+        return {"path": self.path, "source": self.source, "valid": self.valid,
+                "reason": self.reason, "candidates": self.candidates}
+
+
+def resolve_vendor_jar(config=None, env=None, module_probes=None):
+    """Vind en valideer de vendor-jar in de vaste orde.
+
+    env -> bewaarde keuze -> RINGBUSTOOL_HOME -> vaste paden -> lopend proces
+    -> PATH -> app/lib. Een expliciet gezette bron (env of bewaarde keuze) die
+    ongeldig is, valt niet terug: de gebruiker koos die bewust (ADR 0004).
+    """
+    env = os.environ if env is None else env
+    candidates = []
+
+    explicit = []
+    env_jar = (env.get("ZENIX_VENDOR_JAR") or "").strip()
+    if env_jar:
+        explicit.append((env_jar, "env"))
+    saved = (config or {}).get("vendor_jar") if isinstance(config, dict) else None
+    if saved:
+        explicit.append((saved, "config"))
+
+    for path, source in explicit:
+        record = _candidate_record(path, source)
+        candidates.append(record)
+        if record["valid"]:
+            return VendorJarResolution(path, source, True, JAR_OK, candidates)
+        return VendorJarResolution(path, source, False, record["reason"], candidates)
+
+    modules = []
+    home = (env.get("RINGBUSTOOL_HOME") or "").strip()
+    if home:
+        for form in (home, os.path.join(home, "ringbustool", "modules"),
+                     os.path.join(home, "modules")):
+            if os.path.isdir(form):
+                modules.append((form, "ringbustool_home"))
+    if module_probes is None:
+        module_probes = ((_fixed_install_roots, "install_path"),
+                         (_running_tool_modules, "running_process"),
+                         (_path_modules, "path"))
+    for probe in module_probes:
+        if isinstance(probe, tuple):
+            probe, label = probe
+        else:
+            label = "modules"
+        try:
+            modules += [(m, label) for m in probe()]
+        except Exception:
+            continue
+
+    seen = set()
+    first_valid = None
+    for mod, source in modules:
+        key = os.path.normcase(os.path.abspath(mod))
+        if key in seen:
+            continue
+        seen.add(key)
+        for path in _candidates_in_modules(mod):
+            record = _candidate_record(path, source)
+            candidates.append(record)
+            if record["valid"] and first_valid is None:
+                first_valid = record
+
+    for path in _candidates_in_modules(APP_LIB):
+        record = _candidate_record(path, "app_lib")
+        candidates.append(record)
+        if record["valid"] and first_valid is None:
+            first_valid = record
+
+    if first_valid:
+        return VendorJarResolution(first_valid["path"], first_valid["source"], True,
+                                   JAR_OK, candidates)
+
+    invalid = [c for c in candidates if c["reason"] == JAR_INVALID]
+    unreadable = [c for c in candidates if c["reason"] == JAR_UNREADABLE]
+    if invalid:
+        return VendorJarResolution(invalid[0]["path"], invalid[0]["source"], False,
+                                   JAR_INVALID, candidates)
+    if unreadable:
+        return VendorJarResolution(unreadable[0]["path"], unreadable[0]["source"], False,
+                                   JAR_UNREADABLE, candidates)
+    return VendorJarResolution(None, "none", False, JAR_MISSING, candidates)
+
+
+def vendor_jar():
+    """Pad naar de geldige vendor-jar, of RuntimeError met de reden."""
+    resolution = resolve_vendor_jar()
+    if resolution.valid:
+        return resolution.path
+    if resolution.reason == JAR_INVALID:
+        raise RuntimeError(
+            "Het gevonden bestand is geen RingBus Tool-bibliotheek "
+            f"({resolution.path}). Kies configuration.jar uit de RingBus Tool-installatie.")
+    if resolution.reason == JAR_UNREADABLE:
+        raise RuntimeError(
+            f"De RingBus Tool-bibliotheek kan niet gelezen worden ({resolution.path}).")
     raise RuntimeError(
         "RingBus Tool vendor-bibliotheek (configuration-*.jar) niet gevonden. "
-        "Installeer de RingBus Tool, of zet RINGBUSTOOL_HOME naar de installatiemap.")
+        "Installeer de RingBus Tool, zet RINGBUSTOOL_HOME naar de installatiemap "
+        "of wijs de vendor-jar aan.")
 
 
 def jaxb_jar():
