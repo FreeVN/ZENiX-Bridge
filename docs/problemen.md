@@ -1,5 +1,11 @@
 # Als het niet werkt
 
+## De app zegt dat de RingBus-bibliotheek ontbreekt
+
+De vendor-jar is niet gevonden of is geen geldige bibliotheek. Wijs ze aan met
+**Jar aanwijzen…** in de banner, of lees [De RingBus-bibliotheek](vendor-jar.md)
+voor de zoekvolgorde en de foutcodes.
+
 ## De app doet niets bij het slepen
 
 - Controleer of je een `.rbtproject` of `.xlsx` sleept en geen snelkoppeling.
