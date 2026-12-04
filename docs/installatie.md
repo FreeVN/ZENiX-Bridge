@@ -4,6 +4,9 @@ De app is één bestand per platform. Er is geen installatieprogramma en geen Ja
 op je systeem nodig: de JRE zit in de binary.
 
 !!! warning "RingBus Tool moet geïnstalleerd zijn"
+
+    Waar de app de bibliotheek zoekt en hoe je ze zelf aanwijst: zie
+    [De RingBus-bibliotheek](vendor-jar.md).
     Vanaf **2.2.0** zit de vendor-bibliotheek (`configuration-*.jar`) **niet meer**
     in de binary — die wordt uit je RingBus Tool-installatie geladen. Staat de
     RingBus Tool niet in het standaardpad, zet dan `RINGBUSTOOL_HOME` naar de

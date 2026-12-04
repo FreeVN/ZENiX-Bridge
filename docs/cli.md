@@ -33,9 +33,17 @@ done
 
 ## De vendor-bibliotheek
 
-De CLI heeft `configuration-*.jar` nodig. Die komt uit je RingBus Tool-installatie
-of uit de map waarnaar `RINGBUSTOOL_HOME` wijst (de map met
-`ringbustool/modules`). Ontbreekt ze, dan stopt de CLI met een duidelijke melding.
+De CLI heeft `configuration-*.jar` nodig. De zoekvolgorde is dezelfde als in de
+app; `--vendor-jar` op elk commando wijst er één aan en wint van de bewaarde keuze
+en van de automatische detectie:
+
+```bash
+python3 app/zenix_cli.py to-xlsx project.rbtproject \
+  --vendor-jar "C:/Program Files/EuroICC/RingBusTool 1.4.1/ringbustool/modules/ext/configuration.jar"
+```
+
+`ZENIX_VENDOR_JAR` doet hetzelfde via de omgeving. Zie
+[De RingBus-bibliotheek](vendor-jar.md) voor de volledige volgorde.
 
 ## In een cron of systemd-timer
 
@@ -43,4 +51,7 @@ of uit de map waarnaar `RINGBUSTOOL_HOME` wijst (de map met
 ZENIX_KEY=$(cat /etc/zenix/key) /usr/local/bin/zenix to-xlsx /srv/project.rbtproject /srv/export/project.xlsx
 ```
 
-De CLI geeft exitcode 0 bij succes en 1 bij een fout, met de reden op stderr.
+De CLI geeft **exitcode 0** bij succes, **1** bij een conversiefout en **2** bij
+een configuratiefout (vendor-jar ontbreekt of is ongeldig). `--selftest` print
+JSON met `vendor_jar`, `source`, `valid` en `reason`, zodat een pipeline daarop
+kan beslissen.

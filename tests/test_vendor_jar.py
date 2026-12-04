@@ -10,12 +10,22 @@ import core
 APP_LIB_DIR = Path(__file__).resolve().parents[1] / "app" / "lib"
 BUNDLED_JAXB = APP_LIB_DIR / "jaxb-api.jar"
 
+def _valid_jar_bytes():
+    """Minimale vendor-jar: alleen de klassenaam die de validatie eist."""
+    import io
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("com/euroicc/ringbus/config/Configuration.class", b"\xca\xfe\xba\xbe")
+    return buf.getvalue()
+
+
+
 
 def _make_install(root, jar_name="configuration-9.9.9.jar"):
     lib = root / "ringbustool" / "modules" / "lib"
     lib.mkdir(parents=True)
     jar = lib / jar_name
-    jar.write_bytes(b"")
+    jar.write_bytes(_valid_jar_bytes())
     jaxb = lib / "jaxb-api.jar"
     jaxb.write_bytes(b"")
     return jar, jaxb
@@ -39,9 +49,9 @@ def test_vendor_jar_gesorteerd_en_deterministisch(tmp_path, monkeypatch):
     """Meerdere configuration-*.jar: de gesorteerde eerste wint."""
     lib = tmp_path / "ringbustool" / "modules" / "lib"
     lib.mkdir(parents=True)
-    (lib / "configuration-2.0.0.jar").write_bytes(b"")
+    (lib / "configuration-2.0.0.jar").write_bytes(_valid_jar_bytes())
     first = lib / "configuration-1.4.1.jar"
-    first.write_bytes(b"")
+    first.write_bytes(_valid_jar_bytes())
     monkeypatch.setenv("RINGBUSTOOL_HOME", str(tmp_path))
 
     assert core.vendor_jar() == str(first)
@@ -68,7 +78,7 @@ def test_ontwikkelroute_zonder_installatie(tmp_path, monkeypatch):
     """
     lib = tmp_path / "lib"
     lib.mkdir()
-    (lib / "configuration-1.4.1.jar").write_bytes(b"")
+    (lib / "configuration-1.4.1.jar").write_bytes(_valid_jar_bytes())
     (lib / "jaxb-api.jar").write_bytes(b"")
     monkeypatch.setattr(core, "_module_dirs", lambda: [])
     monkeypatch.setattr(core, "APP_LIB", str(lib))
@@ -88,18 +98,18 @@ def test_cli_selftest_zonder_vendor_jar_faalt(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(core, "_module_dirs", lambda: [])
     monkeypatch.setattr(core, "APP_LIB", str(tmp_path / "leeg"))
 
-    assert zenix_cli.main(["selftest"]) == 1
+    assert zenix_cli.main(["selftest"]) == 2
 
     out = capsys.readouterr().out
     assert "RingBus Tool" in out
-    assert "RINGBUSTOOL_HOME" in out
+    assert "VENDOR_JAR_MISSING" in out
 
 
 # ---------------- nieuwe layouts (RingBus Tool 1.4.x en nieuwer) ----------------
 
 def _touch(path):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"")
+    path.write_bytes(_valid_jar_bytes())
     return str(path)
 
 
@@ -116,8 +126,12 @@ def test_vendor_jar_in_modules_lib_en_modules_ext(tmp_path, monkeypatch):
     assert core.vendor_jar() == ext_jar
 
 
-def test_vendor_jar_vaste_volgorde_lib_en_ext(tmp_path, monkeypatch):
-    """lib-versioned > lib-plain > ext-versioned > ext-plain."""
+def test_vendor_jar_vaste_volgorde_ext_en_lib(tmp_path, monkeypatch):
+    """ext-plain > ext-versioned > lib-plain > lib-versioned.
+
+    De leverancier bewaart configuration.jar in modules/ext; een oude,
+    hernoemde kopie in lib mag die nooit overschaduwen.
+    """
     lib = tmp_path / "ringbustool" / "modules" / "lib"
     ext = tmp_path / "ringbustool" / "modules" / "ext"
     lib_versioned = _touch(lib / "configuration-1.4.1.jar")
@@ -127,13 +141,13 @@ def test_vendor_jar_vaste_volgorde_lib_en_ext(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "APP_LIB", str(tmp_path / "geen-app-lib"))
     monkeypatch.setenv("RINGBUSTOOL_HOME", str(tmp_path))
 
-    assert core.vendor_jar() == str(lib_versioned)
-    (lib / "configuration-1.4.1.jar").unlink()
-    assert core.vendor_jar() == str(lib_plain)
-    (lib / "configuration.jar").unlink()
+    assert core.vendor_jar() == str(ext_plain)
+    (ext / "configuration.jar").unlink()
     assert core.vendor_jar() == str(ext_versioned)
     (ext / "configuration-2.0.0.jar").unlink()
-    assert core.vendor_jar() == str(ext_plain)
+    assert core.vendor_jar() == str(lib_plain)
+    (lib / "configuration.jar").unlink()
+    assert core.vendor_jar() == str(lib_versioned)
 
 
 def test_vendor_jar_modules_root_fallback(tmp_path, monkeypatch):
